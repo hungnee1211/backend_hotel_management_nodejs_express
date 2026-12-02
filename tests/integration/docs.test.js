@@ -12,7 +12,7 @@ const ANY_AUTHENTICATED = new Set([
   'GET /api/auth/me', 'PATCH /api/auth/me', 'POST /api/auth/change-password', 'POST /api/auth/logout-all', 'POST /api/auth/deactivate',
   'GET /api/dashboard', 'GET /api/notifications', 'POST /api/notifications/read-all', 'POST /api/notifications/{id}/read',
 ]);
-const PUBLIC = new Set(['POST /api/auth/register', 'POST /api/auth/verify-otp', 'POST /api/auth/resend-otp', 'POST /api/auth/login', 'POST /api/auth/refresh', 'POST /api/auth/logout', 'POST /api/auth/forgot-password', 'POST /api/auth/reset-password', 'GET /api/health', 'GET /api/health/ready', 'POST /api/payments/webhook']);
+const PUBLIC = new Set(['POST /api/auth/register', 'POST /api/auth/verify-otp', 'POST /api/auth/resend-otp', 'POST /api/auth/login', 'POST /api/auth/refresh', 'POST /api/auth/logout', 'POST /api/auth/forgot-password', 'POST /api/auth/reset-password', 'GET /api/health', 'GET /api/health/ready', 'POST /api/payments/webhook', 'GET /api/payments/vnpay/ipn', 'POST /api/payments/vnpay/ipn']);
 
 describe('generated API documentation', () => {
   test('covers the whole API surface', () => {

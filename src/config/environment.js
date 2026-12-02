@@ -31,6 +31,14 @@ const schema = Joi.object({
   COOKIE_SAME_SITE: Joi.string().valid('lax', 'strict', 'none').default('lax'),
   CLIENT_URL: Joi.string().default('http://localhost:3000'),
 
+  // Outgoing email (OTP, notifications). Leave SMTP_HOST empty to fall back to console logging (dev only).
+  SMTP_HOST: optionalString,
+  SMTP_PORT: Joi.number().port().default(587),
+  SMTP_SECURE: Joi.boolean().empty('').default(false),
+  SMTP_USER: optionalString,
+  SMTP_PASS: optionalString,
+  MAIL_FROM: optionalString,
+
   ENABLE_JOBS: Joi.boolean().default(true),
   ENABLE_DOCS: Joi.boolean().optional(),
   HOTEL_TIMEZONE: Joi.string().default('Asia/Ho_Chi_Minh'),
@@ -39,9 +47,14 @@ const schema = Joi.object({
   CLOUDINARY_CLOUD_NAME: optionalString,
   CLOUDINARY_API_KEY: optionalString,
   CLOUDINARY_API_SECRET: optionalString,
-  PAYMENT_PROVIDER: Joi.string().valid('mock').default('mock'),
+  PAYMENT_PROVIDER: Joi.string().valid('mock', 'vnpay').default('mock'),
   PAYMENT_SECRET_KEY: optionalString,
   PAYMENT_WEBHOOK_SECRET: optionalString,
+
+  VNPay_TMN_CODE: optionalString,
+  VNPay_HASH_SECRET: optionalString,
+  VNPay_URL: optionalString,
+  VNPay_RETURN_URL: optionalString,
 
   // Used only by `yarn create-admin` to bootstrap the first Admin account.
   ADMIN_NAME: optionalString,
@@ -78,6 +91,16 @@ export const env = Object.freeze({
   docsEnabled: value.ENABLE_DOCS ?? !isProd,
   cookieSecure: value.COOKIE_SAME_SITE === 'none' ? true : (value.COOKIE_SECURE ?? isProd),
   clientOrigins: value.CLIENT_URL.split(',').map((s) => s.trim()).filter(Boolean),
+  // Outgoing email. When SMTP_HOST is set, OTPs are emailed; otherwise they are only logged (development).
+  smtp: {
+    host: value.SMTP_HOST || null,
+    port: value.SMTP_PORT,
+    secure: value.SMTP_SECURE ?? value.SMTP_PORT === 465,
+    user: value.SMTP_USER || null,
+    pass: value.SMTP_PASS || null,
+    from: value.MAIL_FROM || value.SMTP_USER || 'no-reply@hotel.local',
+  },
+  mailEnabled: Boolean(value.SMTP_HOST && (!value.SMTP_USER || value.SMTP_PASS)),
   accessTokenTtlMs: parseDuration(value.JWT_ACCESS_EXPIRES_IN),
   refreshTokenTtlMs: parseDuration(value.JWT_REFRESH_EXPIRES_IN),
   otpTtlMs: parseDuration(value.OTP_EXPIRES_IN),

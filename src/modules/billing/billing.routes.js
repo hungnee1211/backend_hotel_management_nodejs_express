@@ -53,8 +53,25 @@ paymentRouter.post('/webhook', createRateLimiter({ limit: 300 }), asyncHandler(a
   const result = await paymentService.handleWebhook(req.rawBody, req.get('x-signature'));
   return sendSuccess(res, { message: result.duplicate ? 'Duplicate event ignored' : 'Event processed', data: result });
 }));
+
+// VNPay IPN/return (server-to-server, no user session). Authenticated by VNPay secure hash.
+const escapeXml = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+const vnpayXml = (code, message) => `<?xml version="1.0" encoding="UTF-8"?><response><vnp_ResponseCode>${code}</vnp_ResponseCode><vnp_Message>${escapeXml(message)}</vnp_Message></response>`;
+paymentRouter.get('/vnpay/ipn', createRateLimiter({ limit: 100 }), asyncHandler(async (req, res) => {
+  const result = await paymentService.handleVnpayIpn(req.query);
+  res.set('Content-Type', 'application/xml').send(vnpayXml(result.code, result.message));
+}));
+paymentRouter.post('/vnpay/ipn', createRateLimiter({ limit: 100 }), asyncHandler(async (req, res) => {
+  const result = await paymentService.handleVnpayIpn(req.body);
+  res.set('Content-Type', 'application/xml').send(vnpayXml(result.code, result.message));
+}));
 paymentRouter.use(authenticate);
+
 const replay = (fn) => asyncHandler(async (req, res) => { const r = await fn(req); return sendSuccess(res, { statusCode: r.replayed ? 200 : 201, message: r.replayed ? 'Request already processed' : 'Created', data: r.payment ?? r.refund }); });
+
+// Dev-only: simulate provider confirming a mock online payment. Disabled in production.
+paymentRouter.post('/:id/confirm-mock', authorizePermissions(P.PAYMENT_CREATE_OWN), validate({ params: idParams }), replay((req) => paymentService.confirmMock(caller(req), req.params.id)));
+
 paymentRouter.post('/', authorizePermissions(P.PAYMENT_CREATE), validate({ body: Joi.object({ accountId: objectId, bookingId: objectId, amountMinor: money.required(), method: Joi.string().valid('CASH', 'CARD', 'BANK_TRANSFER').required(), idempotencyKey: idem.required(), transactionReference: Joi.string().trim().max(80), note: Joi.string().max(300) }).or('accountId', 'bookingId') }), replay((req) => paymentService.record(caller(req), req.body, ctx(req))));
 paymentRouter.post('/online', authorizePermissions(P.PAYMENT_CREATE_OWN), validate({ body: Joi.object({ bookingId: objectId.required(), amountMinor: money.required(), idempotencyKey: idem.required() }) }), replay((req) => paymentService.initiateOnline(caller(req), req.body)));
 paymentRouter.get('/', readAny, validate({ query: Joi.object({ ...pagination, status: Joi.string().valid('PENDING', 'PROCESSING', 'SUCCEEDED', 'FAILED', 'CANCELLED', 'PARTIALLY_REFUNDED', 'REFUNDED'), method: Joi.string().valid('CASH', 'CARD', 'BANK_TRANSFER', 'ONLINE'), bookingId: objectId, sortBy: Joi.string().valid('createdAt', 'paidAt', 'amountMinor') }) }), handle((req) => paymentService.list(caller(req), req.query)));

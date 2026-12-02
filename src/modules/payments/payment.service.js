@@ -17,6 +17,7 @@ import { bookingService } from '../bookings/booking.service.js';
 import { billingService } from '../billing/billing.service.js';
 import { invoiceService } from '../invoices/invoice.service.js';
 import { settingsService } from '../settings/settings.service.js';
+import { buildVnpayPaymentUrl, verifyVnpayHash } from '../../utils/vnpay.js';
 
 const same = (a, b) => String(a) === String(b);
 const isDup = (err, field) => err?.code === 11000 && (!field || JSON.stringify(err.keyPattern ?? {}).includes(field));
@@ -76,15 +77,22 @@ export const paymentService = {
   },
 
   /** Customer starts an online payment. It stays PENDING until the provider's webhook confirms it. */
-  async initiateOnline(caller, { bookingId, amountMinor, idempotencyKey }) {
+  async initiateOnline(caller, { bookingId, amountMinor, idempotencyKey }, ctx) {
     const existing = await Payment.findOne({ idempotencyKey });
     if (existing) return { payment: existing.toJSON(), replayed: true };
     const account = await resolveAccount(null, bookingId);
     if (!account.customerId || !same(account.customerId, caller.user._id)) throw ApiError.notFound('Billing account not found', 'BILLING_ACCOUNT_NOT_FOUND');
     await assertNotOverpaying(account, amountMinor);
     try {
-      const payment = await Payment.create({ billingAccountId: account._id, bookingId: account.bookingId, amountMinor, currency: account.currency, method: 'ONLINE', status: 'PENDING', provider: 'mock', transactionReference: `mock_${generateOpaqueToken(12)}`, idempotencyKey, createdBy: caller.user._id });
-      return { payment: { ...payment.toJSON(), checkoutUrl: `https://pay.example.test/checkout/${payment.transactionReference}` }, replayed: false };
+      const provider = env.PAYMENT_PROVIDER === 'vnpay' ? 'vnpay' : 'mock';
+      const payment = await Payment.create({ billingAccountId: account._id, bookingId: account.bookingId, amountMinor, currency: account.currency, method: 'ONLINE', status: 'PENDING', provider, transactionReference: `mock_${generateOpaqueToken(12)}`, idempotencyKey, createdBy: caller.user._id });
+      let checkoutUrl;
+      if (provider === 'vnpay') {
+        checkoutUrl = buildVnpayPaymentUrl({ amountMinor, orderInfo: `Thanh toan hoa don khach san ${bookingId}`, txnRef: payment.transactionReference, ipAddr: ctx.ip });
+      } else {
+        checkoutUrl = `${env.clientOrigins[0]}/checkout/${payment._id}`;
+      }
+      return { payment: { ...payment.toJSON(), checkoutUrl }, replayed: false };
     } catch (err) {
       if (isDup(err, 'idempotencyKey')) return { payment: (await Payment.findOne({ idempotencyKey })).toJSON(), replayed: true };
       throw err;
@@ -118,6 +126,40 @@ export const paymentService = {
     }
     await PaymentWebhookEvent.updateOne({ providerEventId: event.eventId }, { $set: { processedAt: new Date(), outcome } });
     return { duplicate: false, outcome };
+  },
+
+  /** VNPay IPN/return callback. Verifies the secure hash, then marks the payment succeeded/failed. */
+  async handleVnpayIpn(query) {
+    const { valid, params } = verifyVnpayHash(query);
+    if (!valid) return { code: '97', message: 'Checksum sai', payment: null, outcome: 'invalid-signature' };
+
+    const { vnp_TxnRef: txnRef, vnp_ResponseCode: responseCode, vnp_TransactionStatus: txnStatus, vnp_Amount: amount } = params;
+    const payment = await Payment.findOne({ provider: 'vnpay', transactionReference: txnRef });
+    if (!payment) return { code: '01', message: 'Khong tim thoa giao dich', payment: null, outcome: 'unknown-payment' };
+
+    const succeeded = responseCode === '00' && txnStatus === '00';
+    if (succeeded) {
+      const applied = await withTransaction((session) => applySucceeded(payment._id, { session }));
+      return { code: applied ? '00' : '02', message: applied ? 'Confirm Success' : 'Already processed', payment, outcome: applied ? 'applied' : 'ignored' };
+    }
+    await Payment.updateOne({ _id: payment._id, status: { $in: ['PENDING', 'PROCESSING'] } }, { $set: { status: 'FAILED', failureReason: `VNPay responseCode=${responseCode} status=${txnStatus}` } });
+    return { code: '00', message: 'Confirm Success', payment, outcome: 'failed' };
+  },
+
+  /** Dev-only: simulate provider confirming a mock online payment (PENDING -> SUCCEEDED). No audit log. */
+  async confirmMock(caller, id) {
+    if (env.isProd) throw ApiError.notFound('Not found', 'NOT_FOUND');
+    if (!mongoose.isValidObjectId(id)) throw ApiError.notFound('Payment not found', 'PAYMENT_NOT_FOUND');
+    const payment = await Payment.findById(id);
+    if (!payment) throw ApiError.notFound('Payment not found', 'PAYMENT_NOT_FOUND');
+    if (!caller.permissions.has(P.BILLING_READ_ALL)) {
+      const acct = await BillingAccount.findById(payment.billingAccountId);
+      if (!acct?.customerId || !same(acct.customerId, caller.user._id)) throw ApiError.notFound('Payment not found', 'PAYMENT_NOT_FOUND');
+    }
+    if (payment.status === 'SUCCEEDED') return { payment: payment.toJSON(), replayed: true };
+    const updated = await withTransaction((session) => applySucceeded(payment._id, { session }));
+    const final = updated ?? (await Payment.findById(id));
+    return { payment: final.toJSON(), replayed: false };
   },
 
   async refund(caller, paymentId, { amountMinor, reason, idempotencyKey }, ctx) {

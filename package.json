@@ -34,6 +34,7 @@
     "joi": "^17.13.3",
     "jsonwebtoken": "^9.0.3",
     "mongoose": "^8.9.0",
+    "nodemailer": "^10.6.1",
     "pdfkit": "^0.20.2",
     "swagger-ui-express": "^5.0.1",
     "winston": "^3.17.0"
